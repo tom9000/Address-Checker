@@ -4,17 +4,12 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
-export const OFAC_CSV_URL =
-  "https://raw.githubusercontent.com/ultrasoundmoney/ofac-ethereum-addresses/main/data.csv";
-
-export type OfacList = {
+type OfacList = {
   set: Set<string>;
   names: Map<string, string>;
-  source: "ultrasound_csv" | "bundled_csv" | "bundled_json";
 };
 
-/** Parse ultrasound `data.csv` (columns: address,name). */
-export function parseOfacCsv(csv: string): OfacList {
+function parseOfacCsv(csv: string): OfacList {
   const set = new Set<string>();
   const names = new Map<string, string>();
   const lines = csv.trim().split(/\r?\n/);
@@ -32,48 +27,13 @@ export function parseOfacCsv(csv: string): OfacList {
     set.add(address);
     if (name) names.set(address, name);
   }
-  return { set, names, source: "ultrasound_csv" };
+  return { set, names };
 }
 
-function loadOfacFromBundledCsv(): OfacList | null {
-  try {
-    const csv = readFileSync(join(root, "data", "ofac-eth.csv"), "utf8");
-    const parsed = parseOfacCsv(csv);
-    if (parsed.set.size === 0) return null;
-    return { ...parsed, source: "bundled_csv" };
-  } catch {
-    return null;
-  }
-}
-
-function loadOfacFromBundledJson(): OfacList {
-  const raw = JSON.parse(readFileSync(join(root, "data", "ofac-eth.json"), "utf8")) as {
-    addresses?: string[];
-    labels?: { address: string; name: string }[];
-  };
-  const set = new Set<string>();
-  const names = new Map<string, string>();
-  for (const addr of raw.addresses ?? []) {
-    set.add(addr.toLowerCase());
-  }
-  for (const row of raw.labels ?? []) {
-    const lower = row.address.toLowerCase();
-    set.add(lower);
-    if (row.name) names.set(lower, row.name);
-  }
-  return { set, names, source: "bundled_json" };
-}
-
-/** Live OFAC list from ultrasound CSV; bundled CSV/JSON if fetch fails. */
-export async function loadOfacList(): Promise<OfacList> {
-  try {
-    const res = await fetch(OFAC_CSV_URL, { signal: AbortSignal.timeout(15_000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const csv = await res.text();
-    const parsed = parseOfacCsv(csv);
-    if (parsed.set.size === 0) throw new Error("empty OFAC CSV");
-    return parsed;
-  } catch {
-    return loadOfacFromBundledCsv() ?? loadOfacFromBundledJson();
-  }
+/** Static OFAC list from bundled `data/ofac-eth.csv`. */
+export function loadOfacList(): OfacList {
+  const csv = readFileSync(join(root, "data", "ofac-eth.csv"), "utf8");
+  const parsed = parseOfacCsv(csv);
+  if (parsed.set.size === 0) throw new Error("ofac-eth.csv is empty or invalid");
+  return parsed;
 }

@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { ETHERSCAN_FETCH_TIMEOUT_MS, TXLIST_OFFSET } from "../config.js";
-import { loggedFetch } from "../net/http.js";
-import type { EtherscanTokenTx, EtherscanTx } from "../types.js";
+import type { EtherscanTx } from "../types.js";
 
 const txSchema = z.object({
   blockNumber: z.string(),
@@ -34,6 +33,46 @@ const responseSchema = z.object({
 
 const CHAIN_ID = "1";
 
+const netMs: number[] = [];
+
+function sanitizeUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    if (u.searchParams.has("apikey")) u.searchParams.set("apikey", "***");
+    return u.toString();
+  } catch {
+    return url.replace(/apikey=[^&]+/gi, "apikey=***");
+  }
+}
+
+async function etherscanFetch(
+  step: string,
+  method: string,
+  url: string,
+  timeoutMs = ETHERSCAN_FETCH_TIMEOUT_MS,
+): Promise<Response> {
+  const start = Date.now();
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const ms = Date.now() - start;
+    netMs.push(ms);
+    console.error(`[net] ${step} | etherscan.${method} ${sanitizeUrl(url)} | ${ms}ms | ok`);
+    return res;
+  } catch (err) {
+    const ms = Date.now() - start;
+    netMs.push(ms);
+    const detail = err instanceof Error ? err.message : String(err);
+    console.error(`[net] ${step} | etherscan.${method} ${sanitizeUrl(url)} | ${ms}ms | fail | ${detail}`);
+    throw err;
+  }
+}
+
+export function logEtherscanSummary(): void {
+  const total = netMs.length;
+  const ms = netMs.reduce((sum, n) => sum + n, 0);
+  console.error(`[net] summary: ${total} call(s), ${ms}ms total wall time (calls may overlap)`);
+}
+
 export async function getBalanceWei(address: string, apiKey: string): Promise<bigint> {
   const url = new URL("https://api.etherscan.io/v2/api");
   url.searchParams.set("chainid", CHAIN_ID);
@@ -43,25 +82,12 @@ export async function getBalanceWei(address: string, apiKey: string): Promise<bi
   url.searchParams.set("tag", "latest");
   url.searchParams.set("apikey", apiKey);
 
-  const res = await loggedFetch(
-    "1a_balance",
-    "etherscan",
-    "account.balance",
-    url.toString(),
-    undefined,
-    ETHERSCAN_FETCH_TIMEOUT_MS,
-  );
+  const res = await etherscanFetch("1a_balance", "account.balance", url.toString());
   const json = z.object({ result: z.string() }).parse(await res.json());
   return BigInt(json.result);
 }
 
-export async function getTxList(
-  address: string,
-  apiKey: string,
-  opts?: { offset?: number; step?: string },
-): Promise<EtherscanTx[]> {
-  const offset = opts?.offset ?? TXLIST_OFFSET;
-  const step = opts?.step ?? "1_txlist";
+export async function getTxList(address: string, apiKey: string): Promise<EtherscanTx[]> {
   const url = new URL("https://api.etherscan.io/v2/api");
   url.searchParams.set("chainid", CHAIN_ID);
   url.searchParams.set("module", "account");
@@ -70,113 +96,14 @@ export async function getTxList(
   url.searchParams.set("startblock", "0");
   url.searchParams.set("endblock", "99999999");
   url.searchParams.set("page", "1");
-  url.searchParams.set("offset", String(offset));
+  url.searchParams.set("offset", String(TXLIST_OFFSET));
   url.searchParams.set("sort", "desc");
   url.searchParams.set("apikey", apiKey);
 
-  const res = await loggedFetch(
-    step,
-    "etherscan",
-    "account.txlist",
-    url.toString(),
-    undefined,
-    ETHERSCAN_FETCH_TIMEOUT_MS,
-  );
+  const res = await etherscanFetch("1_txlist", "account.txlist", url.toString());
   const json = responseSchema.parse(await res.json());
   if (json.status !== "1" || typeof json.result === "string") {
     return [];
   }
   return json.result as EtherscanTx[];
-}
-
-const tokenTxSchema = z.object({
-  hash: z.string(),
-  from: z.string(),
-  to: z.string(),
-  value: z.string(),
-  contractAddress: z.string(),
-  tokenSymbol: z.string(),
-  tokenDecimal: z.string(),
-});
-
-const tokenResponseSchema = z.object({
-  status: z.string(),
-  message: z.string(),
-  result: z.union([z.array(tokenTxSchema), z.string()]),
-});
-
-/** ERC-20 transfers for seed (same window size as txlist). */
-export async function getTokenTransfers(
-  address: string,
-  apiKey: string,
-  opts?: { offset?: number; step?: string },
-): Promise<EtherscanTokenTx[]> {
-  const offset = opts?.offset ?? TXLIST_OFFSET;
-  const step = opts?.step ?? "1b_tokentx";
-  const url = new URL("https://api.etherscan.io/v2/api");
-  url.searchParams.set("chainid", CHAIN_ID);
-  url.searchParams.set("module", "account");
-  url.searchParams.set("action", "tokentx");
-  url.searchParams.set("address", address);
-  url.searchParams.set("startblock", "0");
-  url.searchParams.set("endblock", "99999999");
-  url.searchParams.set("page", "1");
-  url.searchParams.set("offset", String(offset));
-  url.searchParams.set("sort", "desc");
-  url.searchParams.set("apikey", apiKey);
-
-  const res = await loggedFetch(
-    step,
-    "etherscan",
-    "account.tokentx",
-    url.toString(),
-    undefined,
-    ETHERSCAN_FETCH_TIMEOUT_MS,
-  );
-  const json = tokenResponseSchema.parse(await res.json());
-  if (json.status !== "1" || typeof json.result === "string") {
-    return [];
-  }
-  return json.result as EtherscanTokenTx[];
-}
-
-const rawTxSchema = z.object({
-  from: z.string(),
-  to: z.string(),
-  value: z.string(),
-  input: z.string(),
-});
-
-const rawTxResponseSchema = z.object({
-  result: rawTxSchema.nullable(),
-});
-
-export type RawTx = z.infer<typeof rawTxSchema>;
-
-export async function getTransactionByHash(
-  hash: string,
-  apiKey: string,
-  step = "finder_tx",
-): Promise<RawTx | null> {
-  const url = new URL("https://api.etherscan.io/v2/api");
-  url.searchParams.set("chainid", CHAIN_ID);
-  url.searchParams.set("module", "proxy");
-  url.searchParams.set("action", "eth_getTransactionByHash");
-  url.searchParams.set("txhash", hash);
-  url.searchParams.set("apikey", apiKey);
-
-  try {
-    const res = await loggedFetch(
-      step,
-      "etherscan",
-      "proxy.eth_getTransactionByHash",
-      url.toString(),
-      undefined,
-      ETHERSCAN_FETCH_TIMEOUT_MS,
-    );
-    const json = rawTxResponseSchema.parse(await res.json());
-    return json.result;
-  } catch {
-    return null;
-  }
 }

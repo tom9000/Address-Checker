@@ -1,11 +1,13 @@
 import "dotenv/config";
 import { writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { getAddress, isAddress } from "viem";
 import { runScreen } from "./sequence.js";
 import { outputToCsv } from "./csv.js";
-import { toJsonOutput } from "./json-output.js";
-import { logNetworkSummary } from "./net/log.js";
-import { activeSearchProvider, searchApiKeyFromEnv } from "./intel/web-search.js";
+import { logEtherscanSummary } from "./sources/etherscan.js";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 function log(msg: string): void {
   console.error(`[screen] ${msg}`);
@@ -44,27 +46,18 @@ async function main(): Promise<void> {
 
   log(`screening ${seed}`);
 
-  const searchProvider = activeSearchProvider();
-  const searchKey = searchApiKeyFromEnv(process.env);
-  if (searchProvider && !searchKey) {
-    log(`search provider=${searchProvider} but no API key in .env — skipping search`);
-  }
-
-  const output = await runScreen({
-    seed,
-    apiKey,
-    searchKey,
-  });
+  const output = await runScreen({ seed, apiKey });
 
   log(
-    `done: txs=${output.txs.length} addresses=${output.addresses.length} ofac_addrs=${output.addresses.filter((a) => a.categories.includes("ofac")).length}`,
+    `done: txlist=${output.meta.txlist_count} ofac_connections=${output.ofac_connections.length}`,
   );
 
   const base = outputBaseName(seed);
-  writeFileSync(`${base}.json`, `${JSON.stringify(toJsonOutput(output), null, 2)}\n`, "utf8");
-  writeFileSync(`${base}.csv`, `${outputToCsv(output)}\n`, "utf8");
-  log(`saved ${base}.json and ${base}.csv`);
-  logNetworkSummary();
+  const csv = outputToCsv(output);
+  writeFileSync(join(root, `${base}.csv`), `${csv}\n`, "utf8");
+  log(`saved ${base}.csv`);
+  console.log(csv);
+  logEtherscanSummary();
 }
 
 main().catch((err) => {

@@ -6,5 +6,6 @@ dist/
 !.env.example
 
 # Ad-hoc screen output written to repo root (see test-output/ for committed fixtures)
+.DS_Store
+
 /202*.csv
-/202*.json
